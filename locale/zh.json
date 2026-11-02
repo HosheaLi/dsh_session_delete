@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "title": "删除会话",
+    "description": "在侧栏会话行上提供“删除会话”，永久删除该会话的本地记录与消息文件。"
+  },
+  "menu.deleteSession": "删除会话",
+  "dialog.title": "永久删除会话？",
+  "dialog.desc": "“{title}”将从本机永久删除：会话记录、消息文件与本地投影缓存都会被移除。此操作不可恢复。",
+  "dialog.untitled": "未命名会话",
+  "dialog.notice": "删除后无法恢复，也不会进入归档。",
+  "dialog.cancel": "取消",
+  "dialog.confirm": "永久删除",
+  "dialog.pending": "正在删除…",
+  "dialog.done": "会话已删除",
+  "dialog.failed": "删除失败"
+}

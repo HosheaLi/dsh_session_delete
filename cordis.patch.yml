@@ -1,0 +1,5 @@
+# dsh-session-delete 的 bundle patch：把 host 半边插进 profile 的 host 组合。
+# client 半边由 package.json 的 `dsh.client` 声明自动加载，不需要在这里再插一行。
+- insert:
+    - id: session-delete
+      name: 'dsh-session-delete'

@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "title": "Delete session",
+    "description": "Adds a Delete session action to sidebar session rows that permanently removes the session's local record and message files."
+  },
+  "menu.deleteSession": "Delete session",
+  "dialog.title": "Permanently delete this session?",
+  "dialog.desc": "\"{title}\" will be permanently removed from this machine: its session record, message files, and local projection cache are deleted. This cannot be undone.",
+  "dialog.untitled": "Untitled session",
+  "dialog.notice": "Deleted sessions cannot be restored and are not moved to the archive.",
+  "dialog.cancel": "Cancel",
+  "dialog.confirm": "Delete permanently",
+  "dialog.pending": "Deleting…",
+  "dialog.done": "Session deleted",
+  "dialog.failed": "Delete failed"
+}
