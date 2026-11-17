@@ -1,9 +1,13 @@
 /**
  * 三个 slot 组件的渲染契约测试（替身 React，不依赖 react-dom）。
  *
- * 回归靶子：slot entry 首帧抛错会被宿主吞成“这一格空白”，侧栏菜单、行按钮和确认框都会消失。
- * 这里验证：无请求时确认框只渲染样式、菜单项/行按钮可渲染、点击菜单项会进入待确认状态、
- * 确认框在有待确认请求时渲染标题/描述/取消/删除四个关键结构。
+ * 回归靶子：
+ *  1. slot entry 首帧抛错会被宿主吞成“这一格空白”，菜单/按钮/确认框都会消失；
+ *  2. 确认框必须在 `checking / ready / failed` 各阶段都能渲染，且文案与按钮随
+ *     `running`、`attached` 变化（这次修复的核心体验）。
+ *
+ * 替身 React 不执行 effect，所以 inspect 请求不会真的发出；对话框状态通过
+ * `useState` 的初值注入（按 hook 调用顺序，见 `dialogStates`）。
  *
  * @module dsh-session-delete/test/render.test.js
  */
@@ -34,18 +38,22 @@ async function loadEntry() {
   return entryPromise;
 }
 
-/** 替身 React：createElement 产出纯对象树，hooks 只保存/返回初值，effect 不执行。 */
-function createReact() {
+/**
+ * 替身 React。
+ * @param initialStates - 按 `useState` 调用顺序注入的初值（未覆盖的用组件自己的初值）。
+ */
+function createReact(initialStates = []) {
   const effects = [];
-  let stateCursor = 0;
+  let cursor = 0;
   return {
     effects,
     api: {
       Fragment: Symbol('Fragment'),
       createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
       useState: (initial) => {
-        const value = typeof initial === 'function' ? initial() : initial;
-        stateCursor += 1;
+        const value =
+          cursor < initialStates.length ? initialStates[cursor] : typeof initial === 'function' ? initial() : initial;
+        cursor += 1;
         return [value, () => {}];
       },
       useEffect: (fn) => {
@@ -56,20 +64,14 @@ function createReact() {
   };
 }
 
-/** factory 出 exports；返回 React 替身与 exports，便于断言渲染树。 */
-async function loadBundle() {
+/** 在**同一个模块实例**里 factory + apply，返回组件表、React 替身与 exports。 */
+async function capturedComponents(initialStates = []) {
   const entry = await loadEntry();
-  const react = createReact();
+  const react = createReact(initialStates);
   const exports = entry.factory((name) => {
     if (name !== 'react') throw new Error(`不允许 require 平台种子之外的模块：${name}`);
     return react.api;
   });
-  return { exports, react };
-}
-
-/** 捕获 apply 注册的三个组件（slot:name → 组件）。 */
-async function capturedComponents() {
-  const { exports, react } = await loadBundle();
   const components = new Map();
   const ctx = {
     effect: (factory) => {
@@ -122,6 +124,30 @@ function findNode(node, predicate) {
   return findNode(node.children, predicate);
 }
 
+/**
+ * 对话框的状态注入顺序（对应组件内 `useState` 的调用顺序）：
+ * `[pendingRequest, phase, info, error, toast]`。
+ */
+function dialogStates({ request = null, phase = 'idle', info = null, error = null, toast = null } = {}) {
+  return [request, phase, info, error, toast];
+}
+
+const REQUEST = { sessionId: 'session-aaa', displayTitle: '测试会话' };
+const IDLE_INFO = { exists: true, attached: true, running: false, archived: false, directory: true, queued: false };
+const RUNNING_INFO = { exists: true, attached: true, running: true, archived: false, directory: true, queued: false };
+const COLD_INFO = { exists: true, attached: false, running: false, archived: false, directory: true, queued: false };
+
+/** 以指定状态渲染确认框，返回渲染树。 */
+async function renderDialog(options, t = (key) => key) {
+  const { components, exports } = await capturedComponents(dialogStates(options));
+  const Dialog = components.get('shell.overlay:session-delete.dialog');
+  assert.equal(typeof Dialog, 'function');
+  const request = options.request ?? null;
+  exports.__logic.setPendingRequest(request);
+  const tree = Dialog({ t });
+  return tree;
+}
+
 test('菜单项：role=menuitem，点击进入待确认并关闭菜单', async () => {
   const { components, exports } = await capturedComponents();
   const MenuItem = components.get('sidebar.workspaces.session.menu.item:session-delete');
@@ -161,49 +187,78 @@ test('行按钮：aria-label 与 title 使用同一文案', async () => {
 test('确认框：没有待确认请求时只渲染样式', async () => {
   const { components, exports } = await capturedComponents();
   const Dialog = components.get('shell.overlay:session-delete.dialog');
-  const logic = exports.__logic;
-  logic.setPendingRequest(null);
-
+  exports.__logic.setPendingRequest(null);
   const tree = Dialog({ t: (key) => key });
-  assert.equal(tree.type, 'style');
-  assert.match(tree.props.dangerouslySetInnerHTML.__html, /\.sdel-menu-item/);
+  // 无请求时组件仍渲染 Fragment[style]（样式常驻，对话框不渲染）。
+  const style = findNode(tree, (node) => node.type === 'style');
+  assert.notEqual(style, undefined);
+  assert.match(style.props.dangerouslySetInnerHTML.__html, /\.sdel-menu-item/);
 });
 
-test('确认框：有待确认请求时渲染标题、描述、取消与删除按钮', async () => {
-  const { components, exports } = await capturedComponents();
-  const Dialog = components.get('shell.overlay:session-delete.dialog');
-  const logic = exports.__logic;
-  logic.setPendingRequest({ sessionId: 'session-aaa', displayTitle: '测试会话' });
-
-  const tree = Dialog({ t: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key) });
-
-  const dialog = findNode(tree, (node) => node.props?.role === 'dialog');
-  assert.notEqual(dialog, undefined);
-  assert.equal(dialog.props['aria-modal'], 'true');
-
+test('确认框：checking 阶段渲染检查中与取消按钮', async () => {
+  const tree = await renderDialog({ request: REQUEST, phase: 'checking' });
   const texts = textsOf(tree);
   assert.ok(texts.includes('dialog.title'));
-  assert.ok(texts.includes('dialog.notice'));
-  assert.ok(texts.some((text) => text.startsWith('dialog.desc:')));
+  assert.ok(texts.includes('dialog.checking'));
   assert.ok(texts.includes('dialog.cancel'));
-  assert.ok(texts.includes('dialog.confirm'));
+  assert.notEqual(findNode(tree, (node) => node.props?.role === 'dialog'), undefined);
+});
 
-  // 危险按钮带危险样式，取消按钮是普通描边按钮。
+test('确认框：idle attached 显示“稍后清理”文案与普通删除按钮', async () => {
+  const tree = await renderDialog({ request: REQUEST, phase: 'ready', info: IDLE_INFO }, (key, params) =>
+    params ? `${key}:${JSON.stringify(params)}` : key,
+  );
+  const texts = textsOf(tree);
+  assert.ok(texts.includes('dialog.descAttached'));
+  assert.ok(texts.includes('dialog.confirm'));
+  assert.equal(texts.includes('dialog.confirmRunning'), false);
+  assert.ok(texts.includes('dialog.notice'));
+
   const confirmButton = findNode(tree, (node) => node.type === 'button' && textsOf(node).includes('dialog.confirm'));
   assert.match(confirmButton.props.className, /sdel-button-danger/);
-  const cancelButton = findNode(tree, (node) => node.type === 'button' && textsOf(node).includes('dialog.cancel'));
-  assert.doesNotMatch(cancelButton.props.className, /sdel-button-danger/);
+});
 
-  logic.setPendingRequest(null);
+test('确认框：running 显示“停止并删除”与运行中说明', async () => {
+  const tree = await renderDialog({ request: REQUEST, phase: 'ready', info: RUNNING_INFO }, (key, params) =>
+    params ? `${key}:${JSON.stringify(params)}` : key,
+  );
+  const texts = textsOf(tree);
+  assert.ok(texts.some((text) => text.startsWith('dialog.descRunning')));
+  assert.ok(texts.includes('dialog.confirmRunning'));
+});
+
+test('确认框：cold 会话使用通用描述', async () => {
+  const tree = await renderDialog({ request: REQUEST, phase: 'ready', info: COLD_INFO }, (key, params) =>
+    params ? `${key}:${JSON.stringify(params)}` : key,
+  );
+  const texts = textsOf(tree);
+  assert.ok(texts.some((text) => text.startsWith('dialog.desc:')));
+  assert.ok(texts.includes('dialog.confirm'));
+});
+
+test('确认框：failed 阶段显示错误与重试', async () => {
+  const tree = await renderDialog({ request: REQUEST, phase: 'failed', error: '会话不存在' });
+  const texts = textsOf(tree);
+  assert.ok(texts.some((text) => text.includes('会话不存在')));
+  assert.ok(texts.includes('dialog.cancel'));
+  // failed 阶段的确认按钮复用作“重试”。
+  assert.ok(texts.includes('dialog.confirm'));
+});
+
+test('确认框：成功 toast 在无对话框时也能渲染', async () => {
+  const tree = await renderDialog({
+    request: null,
+    phase: 'idle',
+    toast: { kind: 'info', text: 'toast.deferred' },
+  });
+  const toast = findNode(tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('sdel-toast'));
+  assert.notEqual(toast, undefined);
+  assert.ok(textsOf(tree).includes('toast.deferred'));
 });
 
 test('确认框：标题为空时回落到“未命名会话”', async () => {
-  const { components, exports } = await capturedComponents();
-  const Dialog = components.get('shell.overlay:session-delete.dialog');
-  const logic = exports.__logic;
-  logic.setPendingRequest({ sessionId: 'session-aaa', displayTitle: '  ' });
-
-  const tree = Dialog({ t: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key) });
+  const tree = await renderDialog({ request: { sessionId: 'session-aaa', displayTitle: '  ' }, phase: 'ready', info: COLD_INFO }, (key, params) =>
+    params ? `${key}:${JSON.stringify(params)}` : key,
+  );
   assert.ok(textsOf(tree).some((text) => text.includes('dialog.untitled')));
-  logic.setPendingRequest(null);
 });

@@ -3,8 +3,8 @@
  *
  * 浏览器里 `react` 是宿主种子、模块由 `window.__ModuleLoader__` 装载，所以这里用最小
  * React 替身跑 factory，验证：bundle 形状、apply 注册的三个 slot 及其 id/order/locale、
- * locale 字典注册、以及 RPC 协议面（成功/失败/超时）。组件真实渲染由装到运行时后的
- * 页面验证覆盖。
+ * locale 字典注册、以及 RPC 协议面（inspect/delete 的参数形状、错误透传、超时）。
+ * 组件真实渲染由 render.test.js 覆盖。
  *
  * @module dsh-session-delete/test/client.test.js
  */
@@ -44,7 +44,6 @@ function reactSeed() {
     useEffect: () => {},
     useRef: (value) => ({ current: value }),
     useState: (value) => [value, () => {}],
-    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   };
 }
 
@@ -107,22 +106,46 @@ test('apply 注册三个 slot：菜单项、行按钮、确认框', async () => 
   for (const entry of locales) assert.equal(entry.ns, 'dsh-session-delete');
 });
 
-test('RPC：包一层 { method, args } 并解出 value', async () => {
+test('RPC：inspectSession 包一层 { method, args } 并解出 value', async () => {
+  const exports = await loadBundle();
+  const { inspectSession } = exports.__logic;
+  const calls = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ ok: true, value: { exists: true, attached: true, running: false } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const info = await inspectSession('session-aaa');
+    assert.deepEqual(info, { exists: true, attached: true, running: false });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/api/session-delete/rpc');
+    assert.deepEqual(JSON.parse(calls[0].init.body), { method: 'inspectSession', args: { sessionId: 'session-aaa' } });
+    assert.equal(calls[0].init.credentials, 'same-origin');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('RPC：deleteSession 透传 stopActivity 与标题', async () => {
   const exports = await loadBundle();
   const { deleteSession } = exports.__logic;
   const calls = [];
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init });
-    return new Response(JSON.stringify({ ok: true, value: { removed: true } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ ok: true, value: { removed: true, mode: 'deferred' } }), { status: 200 });
   };
   try {
-    const receipt = await deleteSession('session-aaa');
-    assert.deepEqual(receipt, { removed: true });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, '/api/session-delete/rpc');
-    assert.deepEqual(JSON.parse(calls[0].init.body), { method: 'deleteSession', args: { sessionId: 'session-aaa' } });
-    assert.equal(calls[0].init.credentials, 'same-origin');
+    const receipt = await deleteSession('session-aaa', { stopActivity: true, title: '测试会话' });
+    assert.deepEqual(receipt, { removed: true, mode: 'deferred' });
+    assert.deepEqual(JSON.parse(calls[0].init.body), {
+      method: 'deleteSession',
+      args: { sessionId: 'session-aaa', stopActivity: true, title: '测试会话' },
+    });
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -132,9 +155,9 @@ test('RPC：把 host 的错误原因透传给确认框', async () => {
   const exports = await loadBundle();
   const { deleteSession } = exports.__logic;
   const previousFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error: '该会话正在运行，请先停止后再删除。' }), { status: 200 });
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error: '该会话仍在运行。确认停止并删除后重试。' }), { status: 200 });
   try {
-    await assert.rejects(deleteSession('session-aaa'), /该会话正在运行/);
+    await assert.rejects(deleteSession('session-aaa', {}), /仍在运行/);
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -142,23 +165,39 @@ test('RPC：把 host 的错误原因透传给确认框', async () => {
 
 test('RPC：非 JSON 响应给出可读错误', async () => {
   const exports = await loadBundle();
-  const { deleteSession } = exports.__logic;
+  const { inspectSession } = exports.__logic;
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response('<html>oops</html>', { status: 502 });
   try {
-    await assert.rejects(deleteSession('session-aaa'), /非 JSON/);
+    await assert.rejects(inspectSession('session-aaa'), /非 JSON/);
   } finally {
     globalThis.fetch = previousFetch;
   }
 });
 
-test('字典：中文与英文都覆盖菜单和确认框文案', async () => {
+test('字典：中文与英文都覆盖各状态的文案，且全部是扁平字符串键', async () => {
   const exports = await loadBundle();
   for (const dict of [exports.__logic.ZH, exports.__logic.EN]) {
-    assert.equal(typeof dict['menu.deleteSession'], 'string');
-    assert.equal(typeof dict['dialog.title'], 'string');
-    assert.equal(typeof dict['dialog.confirm'], 'string');
-    assert.equal(typeof dict['dialog.cancel'], 'string');
+    for (const key of [
+      'menu.deleteSession',
+      'dialog.title',
+      'dialog.desc',
+      'dialog.descAttached',
+      'dialog.descRunning',
+      'dialog.untitled',
+      'dialog.notice',
+      'dialog.checking',
+      'dialog.cancel',
+      'dialog.confirm',
+      'dialog.confirmRunning',
+      'dialog.pending',
+      'dialog.failed',
+      'dialog.gone',
+      'toast.deleted',
+      'toast.deferred',
+    ]) {
+      assert.equal(typeof dict[key], 'string', `缺少文案 ${key}`);
+    }
     // 宿主 locale 查找是扁平键：任何值都不能是对象（嵌套键会渲染成 key）。
     for (const value of Object.values(dict)) assert.equal(typeof value, 'string');
   }
