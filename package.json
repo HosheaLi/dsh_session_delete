@@ -17,6 +17,8 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "README.en.md",
+    "FACTS.md",
     "scripts"
   ],
   "dsh": {

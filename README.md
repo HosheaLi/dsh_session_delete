@@ -1,63 +1,92 @@
 # dsh-session-delete
 
-给 DeepSeek Harness 侧栏的会话行加一个**删除**入口（菜单项 + 行内按钮 + 状态感知的确认框），
-真正删除该会话在本机的记录与文件。DSH 自带的能力只有“归档”（隐藏、可恢复），没有删除。
+给 DeepSeek Harness（DSH）侧栏会话行加一个**删除会话**入口：菜单项、行内按钮与状态感知的确认框，并真正删除该会话在本机的记录与文件。DSH 自带的能力只有“归档”（隐藏、可恢复），没有删除。
 
-## 为什么删除要分两段
+> 状态：已在 DSH `0.3.0-rc.2` 上验证插件加载、host 激活与 client slot 激活；`npm test` 61 项全部通过。逐项事实与证据见 [FACTS.md](FACTS.md)。
 
-DSH 里“打开过”不等于“正在运行”：会话一经打开，它的 Agent 就常驻内存直到进程退出。
-而且 0.2.2 没有卸载单个 Agent 的公开 API —— `agents.resume()` 返回的 `AgentHandle`
-带 `dispose()`，但 session controller 只取了 `.agent`，把 handle 丢掉了；Agent 生命周期
-的 owner 是常驻的 ctx。所以插件无法在本次运行中安全地关掉一个会话的写句柄。
+中文 | [English](README.en.md) | [事实基线](FACTS.md)
 
-因此删除是**两阶段**：点击立即生效（列表移除、状态收紧），文件在安全时机真正清理。
+## 功能
+
+- 侧栏会话 “…” 菜单中的“删除会话”（`sidebar.workspaces.session.menu.item`，order 500）。
+- 会话行尾的 hover 垃圾桶按钮（`sidebar.workspaces.session.row.action`，order 300）。
+- 状态感知的确认框（`shell.overlay`，order 900）：
+  - cold：普通“永久删除”；
+  - attached + idle：说明会先移出列表、文件延后清理；
+  - attached + running：显示“停止并删除”，确认后先停止工作再移出列表。
+- 中英文界面文案；默认焦点在“取消”，支持 Escape 与点击遮罩关闭。
+- 删除队列（tombstone）在会话释放或 DSH 重启后补删，避免被残留写句柄写回。
+
+## 安装与启用
+
+本包当前没有发布到 npm，按 DSH 的本地 bundle（`link:`）方式接入 profile。
+
+1. 取得本仓库（例如克隆到 `~/code/D05_dsh-session-delete`）。
+2. 编辑所用 profile 的 `package.json`（桌面 App 默认是 `~/.dsh/profiles/desktop/package.json`）：
+
+   ```json
+   {
+     "dependencies": {
+       "dsh-session-delete": "link:/absolute/path/to/D05_dsh-session-delete"
+     },
+     "dsh": {
+       "profile": {
+         "bundles": [
+           "@deepseek-ai/dsh-base",
+           "@deepseek-ai/dsh-web-app",
+           "@deepseek-ai/dsh-desktop-host",
+           "dsh-session-delete"
+         ]
+       }
+     }
+   }
+   ```
+
+   保留该 profile 已有的其他 bundle 与依赖，只在原有内容上追加。
+3. 重启 DSH（插件装配只在启动时执行一次）。在插件管理页应能看到 `dsh-session-delete`，并确认 `include:session-delete` 为启用状态。
+
+## 为什么是两阶段删除
+
+DSH 里“打开过”不等于“正在运行”：会话一经打开，它的 Agent 会常驻内存直到进程退出，而且当前没有卸载单个 Agent 的公开 API（`AgentHandle.dispose()` 只暴露给创建该 Agent 的 owner）。插件无法在本次运行中安全关掉一个仍被占用的写句柄，因此删除分两段：
+
+1. **立即阶段**：归档/停止（未归档时用 `archiveSession({ stopActivity: true })`）→ 从列表移除 → 能删就删文件；
+2. **收敛阶段**：把会话 id 写入删除队列（tombstone），等会话真正释放或下次 DSH 启动时再删一次并清队列。
 
 ## 行为（状态矩阵）
 
 | 会话状态 | 点击删除后 |
 |---|---|
-| cold（没在本次运行打开过） | 立即删文件 + 清工作区记录 + 从列表移除 |
-| attached + idle（打开过、对话已结束） | 归档隐藏 → 立即删文件 → 从列表移除；队列兜底防复活 |
-| attached + running（仍在执行） | 确认框显示“停止并删除” → 归档并停止工作 → 从列表移除，文件等会话空闲/重启后清理 |
+| cold（没在本次运行打开过） | 不归档；立即删文件 + 清工作区记录 + 从列表移除；队列写入后立即移除 |
+| attached + idle（打开过、对话已结束） | 归档隐藏 → 立即删文件 → 从列表移除；队列保留作兜底 |
+| attached + running（仍在执行） | 确认框显示“停止并删除” → 归档并停止工作 → 从列表移除，文件等会话空闲或重启后清理 |
 
-- **不再误判“运行中”**：判据是 `agent.status === 'running'`，不是“Agent 是否存在”。
-- **停止走官方链**：未归档时 `archiveSession({ stopActivity: true })`（先写归档集合让
-  ArchivedSessionGate 就位，再让各 provider 停止 turn/jobs/subagent/提醒）；已归档时显式
-  走 `workspace/session-stop`。
-- **队列收敛**：被删除的 id 记入 `$DSH_HOME/storages/session-delete/queue.json`。插件在
-  `agent/disposed` / `session/disposed` / `agent/status → idle` 以及下次 DSH 启动时重跑清理，
-  保证已删除的会话不会被写句柄“复活”。
+- 判断“运行中”的依据是 `agent.status === 'running'`，不是“Agent 是否存在”。
+- 停止走官方链路：未归档时使用 `archiveSession({ stopActivity: true })`；已归档时优先 `ctx.parallel('workspace/session-stop', { sessionId })`，退化时调用 `agent.cancel({ kind: 'user' })`。
+- 列表即时刷新通过 `emit('api-session/removed', sessionId)`，这是 `api-remotes` 白名单中的转发事件。
 
-删除范围：
+## 删除范围
 
-- `$DSH_HOME/sessions/<projectKey>/<sessionId>/` —— 会话目录（日志、锁）
-- `$DSH_HOME/storages/session_projcache/sessions/<sessionId>.json` —— 投影缓存文档
-- 归档集合、置顶集合、工作区成员列表里的该 id（`unarchiveSession` / `unpinSession` /
-  `Workspace.detachSession`）
+**删除：**
 
-**不删**：附件（内容寻址、可能被其他会话共享）；搜索索引（base 组合是 `:memory: +
-openAt: never`，不落盘；若你的 profile 改成持久化索引，需要自行重建）。
+- `$DSH_HOME/sessions/<projectKey>/<sessionId>/`（日志、锁等会话目录）
+- `$DSH_HOME/storages/session_projcache/sessions/<sessionId>.json`（投影缓存）
+- `$DSH_HOME/storages/session-delete/queue.json` 中的对应 tombstone
+- 工作区归档集合、置顶集合与工作区成员列表中的该 id（通过 `workspaceRegistry` 的 `unarchiveSession` / `unpinSession` / `workspace.detachSession`）
 
-## 删完之后 UI 为什么立刻消失
+**不删除：**
 
-Host 删除后 `emit('api-session/removed', sessionId)`——这是 `api-remotes` 白名单里的转发
-事件，浏览器端 SessionManager 收到后把该行从侧栏摘掉。持久化会话没有 `session/disposed`，
-这是唯一能让列表即时刷新的既有通道。
-
-## 确认框与提示
-
-- 打开时先 `inspectSession` 查状态，文案与按钮随状态变化（普通删除 / “停止并删除”）。
-- 完成提示：立即删除 → “会话已删除”；延后清理 → “已移出列表；文件将在会话空闲或
-  DSH 重启后清理”。
-- 失败时保留对话框并显示原因（例如会话已被删除、仍在运行需要确认停止）。
+- 附件（内容寻址，可能被其他会话共享）
+- 搜索索引（base 组合为 `:memory:` + `openAt: never`，不落盘）
+- 子会话（`origin: 'subagent'`）不随父会话级联删除
 
 ## 安全边界
 
-- 会话 ID 形状校验（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`）是路径安全边界：删除目标只可能
-  落在 `sessions/<project>/<sessionId>` 这一层。
-- RPC 逐请求过宿主 `connection.requestRejection`（Host/Origin 反 DNS-rebinding + 浏览器
-  会话鉴权），它不在时退化为“回环 Host + 同源 Origin”。
-- 确认框默认焦点在“取消”，Escape 关闭；这是不可恢复操作。
+- 会话 ID 形状校验：`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。首字符必须是字母数字，因此不可能是 `.`/`..`，也不含路径分隔符。
+- RPC 路由为精确匹配的 `POST /api/session-delete/rpc`；请求体上限 16 KiB；只接受 `application/json`。
+- 逐请求栅栏：优先使用宿主 `connection.requestRejection`；不存在时退化为回环 Host（`localhost`/`[::1]`/`127.x.x.x`）+ 同源 Origin 检查。
+- DSH `0.3.0-rc.2` 的 WebServer 路由默认要求鉴权，会在进入插件 handler 前做连接鉴权。
+- 确认框默认焦点在“取消”，Escape 或点击遮罩关闭；这是不可恢复操作。
+- 队列文件权限为 `0600`，写盘使用临时文件 + rename 原子替换。
 
 ## 核验脚本
 
@@ -66,29 +95,33 @@ node scripts/verify-session-gone.mjs <sessionId>          # 人读
 node scripts/verify-session-gone.mjs <sessionId> --json   # 机器读
 ```
 
-检查四处：会话目录、投影缓存、删除队列、工作区记录。退出码 `0` = 已彻底消失，
-`1` = 仍有残留（重启 DSH 后队列会再清理一次），`2` = 参数错误。
+脚本只读检查四处：会话目录、投影缓存、删除队列、工作区归档集合与成员关系。退出码：`0` 已彻底消失；`1` 仍有残留（重启 DSH 后队列会再清理一次）；`2` 参数错误。会话根被改到非默认位置时可用 `DSH_SESSIONS_ROOT` 覆盖。
 
-## 已知限制
+## 兼容性与已知限制
 
-- **跨进程写锁**：另一个进程正持有该会话的 `session.lock` 时，本插件看不到它（只能看本进程
-  的 live Agent），删除会移除锁文件。单实例桌面 App 下不会遇到。
-- **子会话**（`origin: 'subagent'`）不跟随父会话删除；它们不在侧栏显示，可单独处理。
-- 这是绕过 persistence seam 的直接文件删除。DSH 升级后如果会话目录布局、
-  `api-session/removed` 转发白名单或 `workspace/session-stop` 语义变化，需要同步调整：
-  布局假设集中在 `locateSessionDir` / `sessionsRoot`，生命周期假设集中在 `stopAndArchive`。
-- 队列里“仍被占用”的条目：运行中删除的会话在它停止并归档后会通过 `agent/status → idle`
-  清一次；仍 attached 的条目要等会话释放或下次启动才清。被删会话在“显示已归档”视图里
-  可能短暂可见（默认视图不可见）。
+- 运行时验证版本：DSH `0.3.0-rc.2`。插件最初按 DSH 0.2.2 的接口编写，本次未复测 0.2.x。
+- 包内没有 `engines.dsh` 和 DSH `peerDependencies`；按 DSH 规则，任意版本都会尝试加载。若后续要声明支持范围，应使用当前运行版本作为下限（例如 `^0.3.0-rc.2`）。
+- **已知兼容差异**：DSH `0.3.0-rc.2` 已移除 `connection.requestRejection`。插件会降级到 `localOnly` 检查；本机桌面回环访问正常，但经 `trustedHosts`、LAN IP 或非回环主机访问时，删除 RPC 会被 403 拒绝。建议迁移到 `connection.admit({ headers, method, url, transport: 'http' }).rejection`。
+- 跨进程写锁不可见：另一个进程持有 `session.lock` 时插件只看本进程的 live Agent，仍可能删除锁文件。
+- 运行中删除是延后清理：被删会话在“显示已归档”视图里可能短暂可见；队列触发在清理进行中到达时不会排队重跑，要等下一次事件或重启。
+- 直接绕过 persistence seam 删除文件：DSH 升级若改变会话目录布局、`api-session/removed` 白名单、`workspace/session-stop` 语义或 `workspace.json` 布局，需要同步调整。更多细节与风险见 [FACTS.md](FACTS.md)。
 
 ## 开发
 
 ```sh
-node --test "test/**/*.test.js"
+npm test
 ```
 
-- `test/index.test.js`：路径安全、`sessionState` 状态矩阵、`deleteSession` 各分支、队列收敛、
-  注册表清理
-- `test/queue.test.js`：队列持久化、去重、损坏容错、原子写、串行写
-- `test/client.test.js`：bundle 形状、三个 slot 注册参数、RPC 协议面、字典完整性
-- `test/render.test.js`：确认框 checking/ready/failed/toast 各阶段的渲染契约
+- Node.js >= 22（DSH 0.3.0 自身要求 Node 24.22.3+ 或 26.13.1+）。
+- 无第三方运行依赖，无构建步骤；`lib/` 为手写 JavaScript。
+- 测试覆盖：host 路径安全与删除状态矩阵、队列持久化与串行写、client bundle/slot/RPC 契约、确认框渲染。
+- 测试使用替身与 fixture，不启动真实 DSH App，也不做真实删除。
+
+## 文档
+
+- [FACTS.md](FACTS.md)：从代码、测试与 DSH 0.3.0-rc.2 运行时核对出的事实基线（路径、协议、状态机、限制、验证记录）。
+- [README.en.md](README.en.md)：English README。
+
+## License
+
+MIT
