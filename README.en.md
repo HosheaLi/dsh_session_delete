@@ -2,7 +2,7 @@
 
 Adds a **Delete session** action to DeepSeek Harness (DSH) sidebar session rows: a menu item, an inline button, and a state-aware confirmation dialog that actually removes the session's local records and files. DSH itself only offers archiving (hide and restore); it has no delete.
 
-> Status: verified on DSH `0.3.0-rc.2` — bundle loaded, host plugin active, and all three client slot occupants active; `npm test` passes 61/61. See [FACTS.md](FACTS.md) for the full evidence-backed baseline.
+> Status: end-to-end verified in a real browser on DSH `0.3.0-rc.3` (delete → reload → no residue); `npm test` passes 65/65. See [FACTS.md](FACTS.md) for the full evidence-backed baseline.
 
 [中文](README.md) | English | [Fact baseline](FACTS.md)
 
@@ -63,6 +63,7 @@ In DSH, "opened" does not mean "running": once a session is opened, its Agent st
 - "Running" is decided by `agent.status === 'running'`, not by whether an Agent exists.
 - Stopping uses the official path: `archiveSession({ stopActivity: true })` when not yet archived; when already archived, `ctx.parallel('workspace/session-stop', { sessionId })`, falling back to `agent.cancel({ kind: 'user' })`.
 - Immediate list refresh uses `emit('api-session/removed', sessionId)`, a forwarded event on the `api-remotes` allowlist.
+- DSH 0.3.x exposes no public API to release a live Session; the result of `sessionQuery.listSessions` is filtered by the ids deleted in this run (`hideDeletedSessions`), otherwise a reload's `session.list` puts the deleted session back under "Ungrouped". A deleted session that is still live reports `exists: true` from `inspectSession`, so "Delete permanently" can remove it from the list again.
 
 ## What is deleted
 
@@ -99,12 +100,13 @@ The script is read-only and checks four places: the session directory, projectio
 
 ## Compatibility and known limitations
 
-- Runtime verified: DSH `0.3.0-rc.2`. The plugin was originally written against DSH 0.2.2 interfaces; 0.2.x was not re-tested here.
+- Runtime verified: DSH `0.3.0-rc.3`. The plugin was originally written against DSH 0.2.2 interfaces; 0.2.x was not re-tested here.
 - There is no `engines.dsh` and no DSH `peerDependencies`, so DSH will try to load the plugin on any version. If you later declare a supported range, use the running version as the lower bound (for example `^0.3.0-rc.2`).
 - **Known compatibility gap**: DSH `0.3.0-rc.2` removed `connection.requestRejection`. The plugin falls back to its `localOnly` check: local desktop loopback access works, but deletion RPC requests through `trustedHosts`, a LAN IP, or any non-loopback Host are rejected with 403. Migrating to `connection.admit({ headers, method, url, transport: 'http' }).rejection` is recommended.
 - Cross-process write locks are invisible: if another process holds `session.lock`, the plugin only sees live Agents in this process and may still remove the lock file.
 - Deletion of a running session is deferred: the removed session may briefly appear in the "show archived" view; a cleanup trigger arriving during an in-flight flush is not queued for a rerun and waits for the next event or restart.
-- The plugin deletes files outside the persistence seam: a DSH upgrade that changes the session directory layout, the `api-session/removed` allowlist, `workspace/session-stop` semantics, or the `workspace.json` layout requires matching changes. See [FACTS.md](FACTS.md) for details and risks.
+- The plugin deletes files outside the persistence seam: a DSH upgrade that changes the session directory layout, the `api-session/removed` allowlist, `workspace/session-stop` semantics, or the `workspace.json` layout requires matching changes.
+- The list filter depends on the `sessionQuery.listSessions` service method (shared by `session.list` and `session.search`). If it is renamed or made non-writable, `hideDeletedSessions` warns and degrades to no filtering; the hidden set lives for one process, and a restart finishes cleanup from the startup queue flush. See [FACTS.md](FACTS.md) for details and risks.
 
 ## Development
 
@@ -119,7 +121,7 @@ npm test
 
 ## Documentation
 
-- [FACTS.md](FACTS.md): the fact baseline verified from code, tests, and the DSH 0.3.0-rc.2 runtime (paths, protocol, state machine, limits, verification record).
+- [FACTS.md](FACTS.md): the fact baseline verified from code, tests, and the DSH 0.3.0-rc.3 runtime (paths, protocol, state machine, limits, verification record).
 - [README.md](README.md): Chinese README.
 
 ## License

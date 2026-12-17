@@ -20,6 +20,7 @@ import {
   createDeleteSession,
   createMethods,
   flushDeleteQueue,
+  hideDeletedSessions,
   locateSessionDir,
   projectionCachePath,
   queueFilePath,
@@ -237,6 +238,18 @@ describe('inspectSession', () => {
     assert.equal(info.exists, false);
     assert.equal(info.attached, false);
   });
+
+  it('文件已删但 live 会话还在（队列里有 tombstone）：exists 仍为 true，可再点永久删除', async () => {
+    const agents = new Map([['session-aaa', { id: 'session-aaa', status: 'idle' }]]);
+    const { ctx, queue } = createHarness({ agents, stat: async () => undefined });
+    await queue.enqueue({ sessionId: 'session-aaa', mode: 'attached' });
+    const methods = createMethods({ ctx, queue });
+    const info = await methods.inspectSession({ sessionId: 'session-aaa' });
+    assert.equal(info.exists, true);
+    assert.equal(info.attached, true);
+    assert.equal(info.queued, true);
+    assert.equal(info.directory, false);
+  });
 });
 
 describe('deleteSession：状态矩阵', () => {
@@ -362,6 +375,43 @@ describe('deleteSession：状态矩阵', () => {
     assert.equal(receipt.removed, true);
     assert.equal(receipt.directoryRemoved, false);
     assert.deepEqual(emitted, [['api-session/removed', 'session-aaa']]);
+  });
+
+  it('幽灵会话（文件已删、仍 attached）再次删除：不报不存在，重新广播移除并记入隐藏集', async () => {
+    const agents = new Map([['session-aaa', { id: 'session-aaa', status: 'idle' }]]);
+    const { ctx, emitted, queue } = createHarness({ agents, stat: async () => undefined });
+    const hidden = new Set();
+    await queue.enqueue({ sessionId: 'session-aaa', mode: 'attached' });
+    const receipt = await createDeleteSession({ ctx, queue, hidden })({ sessionId: 'session-aaa' });
+    assert.equal(receipt.mode, 'immediate');
+    assert.deepEqual(emitted.filter(([name]) => name === 'api-session/removed'), [['api-session/removed', 'session-aaa']]);
+    assert.equal(hidden.has('session-aaa'), true);
+  });
+});
+
+describe('hideDeletedSessions', () => {
+  it('listSessions 过滤掉已删除的 id，撤销后恢复原方法', async () => {
+    const records = [{ header: { id: 'session-aaa' } }, { header: { id: 'session-bbb' } }];
+    const original = async () => records;
+    const query = { listSessions: original };
+    const ctx = { get: (name) => (name === 'sessionQuery' ? query : undefined) };
+    const hidden = new Set(['session-aaa']);
+    const dispose = hideDeletedSessions({ ctx, hidden });
+    assert.deepEqual((await query.listSessions()).map((record) => record.header.id), ['session-bbb']);
+    dispose();
+    assert.equal(query.listSessions, original);
+  });
+
+  it('sessionQuery 缺席时是 no-op 并告警', () => {
+    const warnings = [];
+    const dispose = hideDeletedSessions({
+      ctx: { get: () => undefined },
+      hidden: new Set(['session-aaa']),
+      logger: { warn: (message) => warnings.push(message) },
+    });
+    assert.equal(typeof dispose, 'function');
+    assert.equal(warnings.length, 1);
+    assert.doesNotThrow(dispose);
   });
 });
 
@@ -518,7 +568,7 @@ describe('apply：插件装配', () => {
     assert.equal(registered[0].path, RPC_PATH);
     assert.equal(typeof registered[0].handler, 'function');
     assert.deepEqual(listeners.sort(), ['agent/disposed', 'agent/status', 'session/disposed']);
-    assert.deepEqual(injected.map((entry) => entry.deps), [['sessionPersistence']]);
+    assert.deepEqual(injected.map((entry) => entry.deps), [['sessionQuery'], ['sessionPersistence']]);
     assert.equal(typeof injected[0].callback, 'function');
   });
 

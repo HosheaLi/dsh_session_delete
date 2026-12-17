@@ -1,7 +1,7 @@
 # 事实基线（FACTS）
 
 > 本文件只记录能从当前代码、测试与 DSH 运行时直接核对的结论，不写路线图与设想。
-> 核对日期：2026-12-14；文档更新前的代码基线：`f4dbcf3`；运行环境：DSH `0.3.0-rc.2`、Node `v26.13.0`。
+> 核对日期：2026-12-17；文档更新前的代码基线：`43767d9`；运行环境：DSH `0.3.0-rc.3`、Node `v26.13.0`。
 > 代码与本文件冲突时以代码和测试为准，并同步修订本文件。
 
 ## 1. 包身份
@@ -26,14 +26,15 @@
 - `./icon` → `icon.svg`
 - `./package.json`
 
-主机入口 `lib/index.js` 具名导出：`apply`、`name`、`RPC_PATH`、`SESSION_ID_PATTERN`、`dshHomePath`、`queueFilePath`、`assertSessionId`、`sessionsRoot`、`locateSessionDir`、`projectionCachePath`、`sessionState`、`removeSessionData`、`cleanupRegistry`、`stopAndArchive`、`flushDeleteQueue`、`createDeleteSession`、`createMethods`、`registerRpcSurface`。
+主机入口 `lib/index.js` 具名导出：`apply`、`name`、`RPC_PATH`、`SESSION_ID_PATTERN`、`dshHomePath`、`queueFilePath`、`assertSessionId`、`sessionsRoot`、`locateSessionDir`、`projectionCachePath`、`sessionState`、`removeSessionData`、`cleanupRegistry`、`stopAndArchive`、`flushDeleteQueue`、`hideDeletedSessions`、`createDeleteSession`、`createMethods`、`registerRpcSurface`。
 
 ### 与 DSH 的接线
 
 - `package.json` 的 `dsh.bundle.patch` 指向 `cordis.patch.yml`，patch 插入一行：`id: session-delete`、`name: dsh-session-delete`。
 - `package.json` 的 `dsh.client`：`platform: "web"`，`inject: ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-workspace"]`。
 - 插件没有声明 `engines.dsh`，也没有 DSH `peerDependencies`：按 DSH 的版本规则，没有这两项时插件可在任意 DSH 版本加载。
-- 运行时验证（DSH `0.3.0-rc.2`）：bundle 为 `enabled: true`，`include:session-delete` 为 `enabled: true, fiberPhase: "active"`；客户端三个 slot occupant 均为 `active: true`。
+- 运行时验证（DSH `0.3.0-rc.3`）：bundle 为 `enabled: true`，`include:session-delete` 为 `enabled: true, fiberPhase: "active"`；客户端三个 slot occupant 均为 `active: true`。
+- 界面验证（DSH `0.3.0-rc.3`，无头 Chrome 走真实 UI）：删除 attached 会话后行消失；刷新页面后该会话不会回到「未分组」。
 - 历史上按 DSH 0.2.2 的接口编写；本次只复核了 `0.3.0-rc.2`。
 
 ## 2. 目录与文件
@@ -120,7 +121,15 @@
 - `dryRun: true` 只返回 `{ sessionId, dryRun: true, dir, cachePath, ...state }`，不归档、不入队、不删文件。
 - `stopAndArchive`：未归档时调用 `workspaceRegistry.archiveSession(id, { stopActivity: true })`；已归档且仍在运行时优先 `ctx.parallel('workspace/session-stop', { sessionId })`，否则 `agent.cancel({ kind: 'user' })`；归档/停止失败只记日志，不阻塞后续删除。
 - 立即删除路径在删除文件与清理 registry 后执行 `ctx.emit('api-session/removed', sessionId)`；running 的 deferred 路径在入队后立即 emit。
-- `inspectSession` 返回 `{ sessionId, exists, attached, running, archived, directory, queued }`。
+- `inspectSession` 返回 `{ sessionId, exists, attached, running, archived, directory, queued }`；`exists` 为 `snapshot || dir || attached || queued`，所以文件已删但 live 会话还在（队列有 tombstone）时仍算存在，可再点一次「永久删除」。
+
+### 已删会话的列表过滤
+
+- DSH 0.3.x 没有释放单个 Agent / live Session 的公开 API，删掉文件后会话仍在 `ctx.sessions` 里；`sessionQuery.listSessions` 会把 live 会话与持久化会话并列返回。
+- `apply` 里用 `ctx.inject(['sessionQuery'], ...)` 调 `hideDeletedSessions`，包装这个服务的 `listSessions`，把本次运行删掉的 id 从结果里过滤掉（`session.list` 与 `session.search` 共用该来源）。
+- 隐藏集 `hidden` 在 `apply` 闭环内：删除成功时写入，启动时也会把 `queue.json` 的 tombstone 灌入；进程退出后失效。`hideDeletedSessions` 返回撤销函数，按 `ctx.effect` 注册。
+- 恢复路径：文件已删但 `attached` 或 `queued` 仍为 true 时，`inspectSession.exists` 仍为 true，`deleteSession` 也不再抛「不存在」而是重新广播移除。
+- 若不包装：删除后刷新页面会再次调用 `session.list`，把已删会话加回「未分组」；再点删除时 `inspectSession` 只查文件，于是报「删除失败: 会话不存在或已被删除」，重试按钮（「永久删除」）只会重复同一次检查。
 
 ## 5. 删除范围与路径
 
@@ -189,12 +198,13 @@
 
 ## 9. 测试
 
-- 4 个测试文件，9 个 suite，61 个测试全部通过（Node `v26.13.0`）。
+- 4 个测试文件，10 个 suite，65 个测试全部通过（Node `v26.13.0`）。
 - `test/index.test.js`：ID 校验、路径工具、`sessionState`、`inspectSession`、`deleteSession` 状态矩阵、队列收敛、`cleanupRegistry`、`apply` 装配、`webServer` 晚就绪重试。
 - `test/queue.test.js`：队列持久化、去重、损坏容错、原子写、串行写、remove no-op。
 - `test/client.test.js`：bundle 形状、三个 slot 注册参数、locale 注册、RPC 参数/错误透传/非 JSON 响应、字典完整性。
 - `test/render.test.js`：菜单项、行按钮、确认框各阶段渲染与 toast。
 - 测试使用替身/fixture，不启动真实 DSH App，也不执行真实会话删除。
+- 另做过一次临时 `DSH_HOME` + 无头 Chrome 的端到端验证（会话数据为副本）：cold 删除、attached 删除、删除后刷新、幽灵会话再次删除与列表过滤均符合预期。
 
 ## 10. 核验脚本
 
@@ -216,6 +226,8 @@
 7. **`connection.requestRejection` 已在新版移除**：本机回环访问正常；非回环访问会被插件的 `localOnly` 拒绝。建议改用 `connection.admit({ headers, method, url, transport: 'http' }).rejection` 作为中间分支。
 8. **没有 `engines.dsh`**：当前任意版本都加载；若声明支持范围，应使用当前运行版本作为下限，例如 `^0.3.0-rc.2`。
 9. **直接绕过 persistence seam 删除文件**：DSH 升级若改变会话目录布局、`api-session/removed` 白名单、`workspace/session-stop` 语义或 `workspace.json` 布局，需要同步调整；布局假设集中在 `lib/index.js` 的 `sessionsRoot`/`locateSessionDir`/`projectionCachePath` 与 `scripts/verify-session-gone.mjs`。
+
+10. **列表过滤是服务方法级包装**：`hideDeletedSessions` 依赖 `sessionQuery.listSessions` 仍存在且可写（DSH 0.3.0-rc.3 确认）。改名/改成只读时函数会警告并降级为不过滤，已删的 live 会话会重新出现在列表里。隐藏集只在单个进程内有效。
 
 ## 12. 本次运行时核对记录
 

@@ -2,7 +2,7 @@
 
 给 DeepSeek Harness（DSH）侧栏会话行加一个**删除会话**入口：菜单项、行内按钮与状态感知的确认框，并真正删除该会话在本机的记录与文件。DSH 自带的能力只有“归档”（隐藏、可恢复），没有删除。
 
-> 状态：已在 DSH `0.3.0-rc.2` 上验证插件加载、host 激活与 client slot 激活；`npm test` 61 项全部通过。逐项事实与证据见 [FACTS.md](FACTS.md)。
+> 状态：已在 DSH `0.3.0-rc.3` 上做真实浏览器端到端验证（删除 → 刷新 → 无残留）；`npm test` 65 项全部通过。逐项事实与证据见 [FACTS.md](FACTS.md)。
 
 中文 | [English](README.en.md) | [事实基线](FACTS.md)
 
@@ -63,6 +63,7 @@ DSH 里“打开过”不等于“正在运行”：会话一经打开，它的 
 - 判断“运行中”的依据是 `agent.status === 'running'`，不是“Agent 是否存在”。
 - 停止走官方链路：未归档时使用 `archiveSession({ stopActivity: true })`；已归档时优先 `ctx.parallel('workspace/session-stop', { sessionId })`，退化时调用 `agent.cancel({ kind: 'user' })`。
 - 列表即时刷新通过 `emit('api-session/removed', sessionId)`，这是 `api-remotes` 白名单中的转发事件。
+- DSH 0.3.x 没有释放 live Session 的公开 API；`sessionQuery.listSessions` 的返回会按「本次运行已删除」集合过滤（`hideDeletedSessions`），否则刷新页面触发 `session.list` 会把已删会话重新加进「未分组」。已删但仍在内存中的会话，`inspectSession` 仍返回 `exists: true`，可以再次「永久删除」把它重新移出列表。
 
 ## 删除范围
 
@@ -99,12 +100,13 @@ node scripts/verify-session-gone.mjs <sessionId> --json   # 机器读
 
 ## 兼容性与已知限制
 
-- 运行时验证版本：DSH `0.3.0-rc.2`。插件最初按 DSH 0.2.2 的接口编写，本次未复测 0.2.x。
+- 运行时验证版本：DSH `0.3.0-rc.3`。插件最初按 DSH 0.2.2 的接口编写，本次未复测 0.2.x。
 - 包内没有 `engines.dsh` 和 DSH `peerDependencies`；按 DSH 规则，任意版本都会尝试加载。若后续要声明支持范围，应使用当前运行版本作为下限（例如 `^0.3.0-rc.2`）。
 - **已知兼容差异**：DSH `0.3.0-rc.2` 已移除 `connection.requestRejection`。插件会降级到 `localOnly` 检查；本机桌面回环访问正常，但经 `trustedHosts`、LAN IP 或非回环主机访问时，删除 RPC 会被 403 拒绝。建议迁移到 `connection.admit({ headers, method, url, transport: 'http' }).rejection`。
 - 跨进程写锁不可见：另一个进程持有 `session.lock` 时插件只看本进程的 live Agent，仍可能删除锁文件。
 - 运行中删除是延后清理：被删会话在“显示已归档”视图里可能短暂可见；队列触发在清理进行中到达时不会排队重跑，要等下一次事件或重启。
-- 直接绕过 persistence seam 删除文件：DSH 升级若改变会话目录布局、`api-session/removed` 白名单、`workspace/session-stop` 语义或 `workspace.json` 布局，需要同步调整。更多细节与风险见 [FACTS.md](FACTS.md)。
+- 直接绕过 persistence seam 删除文件：DSH 升级若改变会话目录布局、`api-session/removed` 白名单、`workspace/session-stop` 语义或 `workspace.json` 布局，需要同步调整。
+- 列表过滤依赖 `sessionQuery.listSessions` 这个服务方法（`session.list` 与 `session.search` 共用）。若它改名或改成不可写，`hideDeletedSessions` 会告警并退化为不过滤；隐藏集在进程内，重启后由启动清队列收尾。更多细节与风险见 [FACTS.md](FACTS.md)。
 
 ## 开发
 
