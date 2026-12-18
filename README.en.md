@@ -85,7 +85,7 @@ In DSH, "opened" does not mean "running": once a session is opened, its Agent st
 - Session id validation: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. The first character must be alphanumeric, so `.`/`..` and path separators are impossible.
 - The RPC route is an exact `POST /api/session-delete/rpc`; the body limit is 16 KiB; only `application/json` is accepted.
 - Per-request fence: prefers the host's `connection.requestRejection`; when absent it falls back to a loopback Host (`localhost`/`[::1]`/`127.x.x.x`) plus same-origin Origin check.
-- In DSH `0.3.0-rc.2`, WebServer routes require authentication by default and the host admits the connection before the plugin handler runs.
+- In DSH `0.3.0-rc.3`, WebServer routes require authentication by default and the host admits the connection before the plugin handler runs.
 - The confirmation dialog focuses Cancel, and Escape or a backdrop click closes it; deletion is irreversible.
 - The queue file is written with mode `0600` using a temporary file + atomic rename.
 
@@ -101,8 +101,8 @@ The script is read-only and checks four places: the session directory, projectio
 ## Compatibility and known limitations
 
 - Runtime verified: DSH `0.3.0-rc.3`. The plugin was originally written against DSH 0.2.2 interfaces; 0.2.x was not re-tested here.
-- There is no `engines.dsh` and no DSH `peerDependencies`, so DSH will try to load the plugin on any version. If you later declare a supported range, use the running version as the lower bound (for example `^0.3.0-rc.2`).
-- **Known compatibility gap**: DSH `0.3.0-rc.2` removed `connection.requestRejection`. The plugin falls back to its `localOnly` check: local desktop loopback access works, but deletion RPC requests through `trustedHosts`, a LAN IP, or any non-loopback Host are rejected with 403. Migrating to `connection.admit({ headers, method, url, transport: 'http' }).rejection` is recommended.
+- There is no `engines.dsh` and no DSH `peerDependencies`, so DSH will try to load the plugin on any version. If you later declare a supported range, use the running version as the lower bound (for example `^0.3.0-rc.3`).
+- **Known compatibility gap**: DSH `0.3.0-rc.3` removed `connection.requestRejection`. The plugin falls back to its `localOnly` check: local desktop loopback access works, but deletion RPC requests through `trustedHosts`, a LAN IP, or any non-loopback Host are rejected with 403. Migrating to `connection.admit({ headers, method, url, transport: 'http' }).rejection` is recommended.
 - Cross-process write locks are invisible: if another process holds `session.lock`, the plugin only sees live Agents in this process and may still remove the lock file.
 - Deletion of a running session is deferred: the removed session may briefly appear in the "show archived" view; a cleanup trigger arriving during an in-flight flush is not queued for a rerun and waits for the next event or restart.
 - The plugin deletes files outside the persistence seam: a DSH upgrade that changes the session directory layout, the `api-session/removed` allowlist, `workspace/session-stop` semantics, or the `workspace.json` layout requires matching changes.
@@ -122,6 +122,7 @@ npm test
 ## Documentation
 
 - [FACTS.md](FACTS.md): the fact baseline verified from code, tests, and the DSH 0.3.0-rc.3 runtime (paths, protocol, state machine, limits, verification record).
+- [CHANGELOG.md](CHANGELOG.md): release notes.
 - [README.md](README.md): Chinese README.
 
 ## License

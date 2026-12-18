@@ -1,7 +1,7 @@
 # 事实基线（FACTS）
 
 > 本文件只记录能从当前代码、测试与 DSH 运行时直接核对的结论，不写路线图与设想。
-> 核对日期：2026-12-17；文档更新前的代码基线：`43767d9`；运行环境：DSH `0.3.0-rc.3`、Node `v26.13.0`。
+> 核对日期：2026-12-18；文档更新前的代码基线：`529a25a`；运行环境：DSH `0.3.0-rc.3`、Node `v26.13.0`。
 > 代码与本文件冲突时以代码和测试为准，并同步修订本文件。
 
 ## 1. 包身份
@@ -9,7 +9,7 @@
 | 项 | 值 |
 |---|---|
 | 包名 | `dsh-session-delete` |
-| 版本 | `0.1.0` |
+| 版本 | `0.1.1` |
 | 模块类型 | `"type": "module"` |
 | 入口 | `lib/index.js` |
 | License | MIT，`"private": true` |
@@ -35,7 +35,7 @@
 - 插件没有声明 `engines.dsh`，也没有 DSH `peerDependencies`：按 DSH 的版本规则，没有这两项时插件可在任意 DSH 版本加载。
 - 运行时验证（DSH `0.3.0-rc.3`）：bundle 为 `enabled: true`，`include:session-delete` 为 `enabled: true, fiberPhase: "active"`；客户端三个 slot occupant 均为 `active: true`。
 - 界面验证（DSH `0.3.0-rc.3`，无头 Chrome 走真实 UI）：删除 attached 会话后行消失；刷新页面后该会话不会回到「未分组」。
-- 历史上按 DSH 0.2.2 的接口编写；本次只复核了 `0.3.0-rc.2`。
+- 历史上按 DSH 0.2.2 的接口编写；本次只复核了 `0.3.0-rc.3`。
 
 ## 2. 目录与文件
 
@@ -150,7 +150,7 @@
 - 子会话（`origin: 'subagent'`）不跟随父会话级联删除
 
 `scripts/verify-session-gone.mjs` 另外读取 `$DSH_HOME/storages/workspace.json`，核对：
-`global.archivedSessionIds` 与 `tables.workspaces.*.sessionIds`。该路径对应 DSH 0.3.0-rc.2 的 workspace domain 单文件布局。
+`global.archivedSessionIds` 与 `tables.workspaces.*.sessionIds`。该路径对应 DSH 0.3.0-rc.3 的 workspace domain 单文件布局。
 
 ## 6. 删除队列（tombstone）
 
@@ -185,7 +185,7 @@
   1. 若 `ctx.get('connection')?.requestRejection` 是函数，交给它判定；
   2. 否则 `localOnly`：Host 必须为 `localhost`、`[::1]` 或 `127.x.x.x`；若带 `Origin`，其 authority 必须与 Host 相同。
   3. 拒绝时写 401 或 403。
-- 兼容性事实：DSH `0.3.0-rc.2` 已移除 `connection.requestRejection`，插件会走上述 `localOnly` 分支；新版 `webServer` 路由默认 `auth: 'required'`，会在进入 handler 前做宿主的连接鉴权。经 `trustedHosts`/非回环地址访问时，插件的 `localOnly` 仍会拒绝，删除 RPC 返回 403。
+- 兼容性事实：DSH `0.3.0-rc.3` 已移除 `connection.requestRejection`，插件会走上述 `localOnly` 分支；新版 `webServer` 路由默认 `auth: 'required'`，会在进入 handler 前做宿主的连接鉴权。经 `trustedHosts`/非回环地址访问时，插件的 `localOnly` 仍会拒绝，删除 RPC 返回 403。
 
 ## 8. 安全边界
 
@@ -222,21 +222,29 @@
 3. **队列触发可能合并**：清理进行中到达的新事件不会排队重跑，要等下一次事件或重启。
 4. **子会话不级联**：`origin: 'subagent'` 的会话不会随父会话删除。
 5. **附件与搜索索引不删**：附件按内容寻址共享；搜索索引在 base 组合中为内存库，不落盘。
-6. **`sessionPersistence.root` 不是公开契约**：插件通过该属性读会话根；在 DSH `0.3.0-rc.2` 的 JSONL 后端中是 `private` 的 TypeScript 字段，运行时仍存在但升级后可能变化。
+6. **`sessionPersistence.root` 不是公开契约**：插件通过该属性读会话根；在 DSH `0.3.0-rc.3` 的 JSONL 后端中是 `private` 的 TypeScript 字段，运行时仍存在但升级后可能变化。
 7. **`connection.requestRejection` 已在新版移除**：本机回环访问正常；非回环访问会被插件的 `localOnly` 拒绝。建议改用 `connection.admit({ headers, method, url, transport: 'http' }).rejection` 作为中间分支。
-8. **没有 `engines.dsh`**：当前任意版本都加载；若声明支持范围，应使用当前运行版本作为下限，例如 `^0.3.0-rc.2`。
+8. **没有 `engines.dsh`**：当前任意版本都加载；若声明支持范围，应使用当前运行版本作为下限，例如 `^0.3.0-rc.3`。
 9. **直接绕过 persistence seam 删除文件**：DSH 升级若改变会话目录布局、`api-session/removed` 白名单、`workspace/session-stop` 语义或 `workspace.json` 布局，需要同步调整；布局假设集中在 `lib/index.js` 的 `sessionsRoot`/`locateSessionDir`/`projectionCachePath` 与 `scripts/verify-session-gone.mjs`。
 
 10. **列表过滤是服务方法级包装**：`hideDeletedSessions` 依赖 `sessionQuery.listSessions` 仍存在且可写（DSH 0.3.0-rc.3 确认）。改名/改成只读时函数会警告并降级为不过滤，已删的 live 会话会重新出现在列表里。隐藏集只在单个进程内有效。
 
-## 12. 本次运行时核对记录
+## 12. 运行时核对记录（2026-12-18）
 
-- `Runtime.getVersion` → `0.3.0-rc.2`
-- `list_bundles`：`dsh-session-delete`、`version: 0.1.0`、`source: link:/Users/lihaoxuan/HosheaLi/code/D05_dsh-session-delete`、`enabled: true`
+- `Runtime.getVersion` → `0.3.0-rc.3`
+- `list_bundles`：`dsh-session-delete`、`version: 0.1.1`、`source: link:/Users/lihaoxuan/HosheaLi/code/D05_dsh-session-delete`、`enabled: true`、`installed: true`
 - `list_plugins`：`include:session-delete`、`enabled: true`、`fiberPhase: "active"`
 - Client Slots：
   - `shell.overlay` occupant `session-delete.dialog`：`active: true`
   - `sidebar.workspaces.session.row.action` occupant `session-delete`：`active: true`
   - `sidebar.workspaces.session.menu.item` occupant `session-delete`：`active: true`
 - 未带鉴权 POST `/api/session-delete/rpc` → `HTTP/1.1 401 Unauthorized`
-- `npm test` → `tests 61`，`pass 61`，`fail 0`
+- `npm test` → `tests 65`，`pass 65`，`fail 0`
+- 桌面 App 于 2026-12-18 08:25 重启，加载 0.1.1；重启后 `storages/session-delete/queue.json` 的 `entries` 已被启动清理清空（0 条）
+
+### 复现与修复的界面证据（2026-12-17，临时 DSH_HOME + 无头 Chrome，会话数据为副本）
+
+- 修复前：删除 attached 会话后行立刻消失；刷新页面后「未分组」出现该会话，`session.list` 仍列出它（336 条），再点删除报「会话不存在或已被删除」。
+- 修复后：同样的 attached 会话删除 → 刷新页面 →「未分组」不再出现；`session.list` 336 → 335 条。
+- 修复后 `inspectSession` 对该幽灵会话返回 `exists: true, attached: true, directory: false, queued: true`；再次调用 `deleteSession` 返回 `mode: "immediate"`，不再报不存在。
+- cold 会话删除回归：`mode: "immediate"`、`directoryRemoved: true`，列表同步减少 1 条。

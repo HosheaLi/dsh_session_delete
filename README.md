@@ -85,7 +85,7 @@ DSH 里“打开过”不等于“正在运行”：会话一经打开，它的 
 - 会话 ID 形状校验：`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。首字符必须是字母数字，因此不可能是 `.`/`..`，也不含路径分隔符。
 - RPC 路由为精确匹配的 `POST /api/session-delete/rpc`；请求体上限 16 KiB；只接受 `application/json`。
 - 逐请求栅栏：优先使用宿主 `connection.requestRejection`；不存在时退化为回环 Host（`localhost`/`[::1]`/`127.x.x.x`）+ 同源 Origin 检查。
-- DSH `0.3.0-rc.2` 的 WebServer 路由默认要求鉴权，会在进入插件 handler 前做连接鉴权。
+- DSH `0.3.0-rc.3` 的 WebServer 路由默认要求鉴权，会在进入插件 handler 前做连接鉴权。
 - 确认框默认焦点在“取消”，Escape 或点击遮罩关闭；这是不可恢复操作。
 - 队列文件权限为 `0600`，写盘使用临时文件 + rename 原子替换。
 
@@ -101,8 +101,8 @@ node scripts/verify-session-gone.mjs <sessionId> --json   # 机器读
 ## 兼容性与已知限制
 
 - 运行时验证版本：DSH `0.3.0-rc.3`。插件最初按 DSH 0.2.2 的接口编写，本次未复测 0.2.x。
-- 包内没有 `engines.dsh` 和 DSH `peerDependencies`；按 DSH 规则，任意版本都会尝试加载。若后续要声明支持范围，应使用当前运行版本作为下限（例如 `^0.3.0-rc.2`）。
-- **已知兼容差异**：DSH `0.3.0-rc.2` 已移除 `connection.requestRejection`。插件会降级到 `localOnly` 检查；本机桌面回环访问正常，但经 `trustedHosts`、LAN IP 或非回环主机访问时，删除 RPC 会被 403 拒绝。建议迁移到 `connection.admit({ headers, method, url, transport: 'http' }).rejection`。
+- 包内没有 `engines.dsh` 和 DSH `peerDependencies`；按 DSH 规则，任意版本都会尝试加载。若后续要声明支持范围，应使用当前运行版本作为下限（例如 `^0.3.0-rc.3`）。
+- **已知兼容差异**：DSH `0.3.0-rc.3` 已移除 `connection.requestRejection`。插件会降级到 `localOnly` 检查；本机桌面回环访问正常，但经 `trustedHosts`、LAN IP 或非回环主机访问时，删除 RPC 会被 403 拒绝。建议迁移到 `connection.admit({ headers, method, url, transport: 'http' }).rejection`。
 - 跨进程写锁不可见：另一个进程持有 `session.lock` 时插件只看本进程的 live Agent，仍可能删除锁文件。
 - 运行中删除是延后清理：被删会话在“显示已归档”视图里可能短暂可见；队列触发在清理进行中到达时不会排队重跑，要等下一次事件或重启。
 - 直接绕过 persistence seam 删除文件：DSH 升级若改变会话目录布局、`api-session/removed` 白名单、`workspace/session-stop` 语义或 `workspace.json` 布局，需要同步调整。
@@ -121,7 +121,8 @@ npm test
 
 ## 文档
 
-- [FACTS.md](FACTS.md)：从代码、测试与 DSH 0.3.0-rc.2 运行时核对出的事实基线（路径、协议、状态机、限制、验证记录）。
+- [FACTS.md](FACTS.md)：从代码、测试与 DSH 0.3.0-rc.3 运行时核对出的事实基线（路径、协议、状态机、限制、验证记录）。
+- [CHANGELOG.md](CHANGELOG.md)：版本更新日志。
 - [README.en.md](README.en.md)：English README。
 
 ## License
